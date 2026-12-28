@@ -1,4 +1,5 @@
 ﻿#requires -Version 5.1
+
 <#
 .SYNOPSIS
     Edge-Debloat.ps1 의 창 버전입니다. 실제 작업은 같은 폴더의 Edge-Debloat.ps1 이 합니다.

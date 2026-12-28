@@ -1,4 +1,5 @@
 ﻿#requires -Version 5.1
+
 <#
 .SYNOPSIS
     Microsoft Edge 디블로트: MS 서비스 연동, Copilot/AI, 데이터 수집, 광고/뉴스,
@@ -81,13 +82,13 @@
     powershell -ExecutionPolicy Bypass -File .\Edge-Debloat.ps1 Apply -CloseEdge
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File .\Edge-Debloat.ps1 Apply -AllowUpdate -Parts Policies,Background
+    .\Edge-Debloat.ps1 Apply -AllowUpdate -Parts Policies,Background
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\Edge-Debloat.ps1 Search
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File .\Edge-Debloat.ps1 Search -SearchEngines DuckDuckGo,Google,'Wiki=https://ko.wikipedia.org/w/index.php?search=%s'
+    .\Edge-Debloat.ps1 Search -SearchEngines DuckDuckGo,Google,'Wiki=https://ko.wikipedia.org/w/index.php?search=%s'
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\Edge-Debloat.ps1 Revert -CloseEdge
