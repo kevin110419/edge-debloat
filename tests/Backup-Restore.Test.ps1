@@ -80,6 +80,70 @@ try {
     Assert-Equal '다른 PC: 암호 파일 유지' (Get-TestFile 'Profile 2\Login Data') 'login-new'
     Assert-Equal '다른 PC: 키 유지' (Get-TestFile 'Local State' | ConvertFrom-Json).os_crypt.encrypted_key 'key-new'
 
+    # 암호 CSV: 백업에는 암호화된 파일만 남고, 다른 PC 에서는 백업 암호로 풀어 가져온 뒤 평문을 지웁니다.
+    $PlainCsvDir = Join-Path $temp 'plain'
+    $csvText = "url,username,password`r`nhttps://example.com,사용자,비밀값-1234`r`n"
+    function Export-PasswordCsv { param($ProfileDir, $File) [IO.File]::WriteAllText($File, $csvText, $Utf8NoBom); $true }
+    $answers = New-Object Collections.Queue
+    function Read-Host { param($Prompt, [switch]$AsSecureString)
+        if ($AsSecureString) {
+            $secure = New-Object Security.SecureString
+            foreach ($char in $answers.Dequeue().ToCharArray()) { $secure.AppendChar($char) }
+            return $secure
+        }
+        $script:importText = [IO.File]::ReadAllText((Join-Path $PlainCsvDir 'Profile 2.csv'), $Utf8NoBom)
+    }
+
+    # 같은 초에 만든 백업은 이름순이 만든 순서와 다를 수 있습니다.
+    function Get-NewestBackup { (Get-EdgeBackups | Sort-Object CreationTime | Select-Object -Last 1).FullName }
+
+    $KeepSpecified = $true
+    Invoke-Backup
+    $autoBackup = Get-NewestBackup
+    Assert-Equal '자동 백업: 백업 암호가 없으면 CSV 없음' @(Get-PasswordCsvs $autoBackup).Count 0
+    Remove-Item -LiteralPath $autoBackup -Recurse -Force
+    $KeepSpecified = $false
+
+    foreach ($answer in 'short', '백업암호-1234', '백업암호-다름', '백업암호-1234', '백업암호-1234') { $answers.Enqueue($answer) }
+    Invoke-Backup
+    Assert-Equal '백업 암호: 짧거나 다른 입력은 다시 물음' $answers.Count 0
+    $csvBackup = Get-NewestBackup
+    Assert-Equal '암호 CSV: 암호화된 파일만 저장' (@(Get-ChildItem -LiteralPath (Join-Path $csvBackup 'passwords')).Name -join ',') 'Profile 2.csv.enc'
+    $encrypted = [IO.File]::ReadAllBytes((Join-Path $csvBackup 'passwords\Profile 2.csv.enc'))
+    Assert-Equal '암호 CSV: 내용 노출 없음' $Utf8NoBom.GetString($encrypted).Contains('example.com') 'False'
+    Assert-Equal '암호 CSV: 평문 삭제' (Test-Path -LiteralPath $PlainCsvDir) 'False'
+    Assert-Equal '백업 암호: 평문으로 저장하지 않음' ([IO.File]::ReadAllText($BackupPasswordFile)).Contains('백업암호') 'False'
+
+    $saved = Get-SavedBackupPassword
+    $encrypted[40] = $encrypted[40] -bxor 1
+    Assert-Equal '암호 CSV: 손상된 파일 거부' ($null -eq (Unprotect-Csv $encrypted $saved)) 'True'
+
+    function Export-PasswordCsv { param($ProfileDir, $File) [IO.File]::WriteAllText($File, $csvText, $Utf8NoBom); throw '중단' }
+    Invoke-Backup
+    Assert-Equal '내보내기 실패: CSV 없음' @(Get-PasswordCsvs (Get-NewestBackup)).Count 0
+    Assert-Equal '내보내기 실패: 평문 삭제' (Test-Path -LiteralPath $PlainCsvDir) 'False'
+
+    Remove-Item -LiteralPath $BackupPasswordFile
+    function Get-MachineId { 'another' }
+    $BackupPath = $csvBackup
+    $Parts = @('Passwords')
+    foreach ($answer in '틀린암호-1234', '백업암호-1234') { $answers.Enqueue($answer) }
+    Invoke-Restore
+    Assert-Equal '암호 CSV: 틀린 암호 뒤 올바른 암호로 풂' $importText $csvText
+    Assert-Equal '암호 CSV: 가져온 뒤 평문 삭제' (Test-Path -LiteralPath $PlainCsvDir) 'False'
+
+    $importText = ''
+    $answers.Enqueue('')
+    Invoke-Restore
+    Assert-Equal '암호 CSV: 빈 입력은 건너뜀' $importText ''
+
+    Move-Item -LiteralPath (Join-Path $csvBackup 'passwords\Profile 2.csv.enc') -Destination (Join-Path $csvBackup 'passwords\Default.csv')
+    Assert-Equal '이전 버전의 평문 CSV 인식' (Expand-PasswordCsvs @(Get-PasswordCsvs $csvBackup)) (Join-Path $csvBackup 'passwords\Default.csv')
+    Remove-PlainCsvs
+
+    $BackupPath = $old
+    $Parts = @('Bookmarks', 'Passwords', 'Settings')
+
     # Edge 를 한 번도 실행하지 않은 환경
     Remove-Item -LiteralPath $UserData -Recurse -Force
     Invoke-Restore
@@ -91,7 +155,7 @@ try {
         $dir = Join-Path $BackupRoot "2020010$day-120000-auto"
         New-Item -ItemType Directory -Path (Join-Path $dir 'passwords') -Force | Out-Null
         [IO.File]::WriteAllText((Join-Path $dir 'manifest.json'), '{}')
-        if ($day -le 2) { [IO.File]::WriteAllText((Join-Path $dir 'passwords\Default.csv'), 'x') }
+        if ($day -le 2) { [IO.File]::WriteAllText((Join-Path $dir 'passwords\Default.csv.enc'), 'x') }
     }
     $Keep = 2
     Remove-OldBackups

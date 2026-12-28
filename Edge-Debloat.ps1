@@ -59,7 +59,7 @@
     생략하면 가장 최근 백업(복원 직전에 만든 pre-restore 백업은 제외).
 
 .PARAMETER SkipPasswordCsv
-    Backup / Schedule 에서 암호 CSV 내보내기를 건너뜁니다. 암호화된 암호 파일은 그대로 백업합니다.
+    Backup / Schedule 에서 암호 CSV 내보내기를 건너뜁니다. Edge 가 암호화한 암호 파일은 그대로 백업합니다.
 
 .PARAMETER Interval
     Schedule 의 주기. Hourly, Daily(기본), Weekly.
@@ -362,6 +362,11 @@ if ($BackupRoot) {
     $BackupRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BackupRoot)
 }
 else { $BackupRoot = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Edge-Debloat-Backups' }
+
+# 암호 CSV 를 암호화하는 백업 암호. Windows 가 현재 사용자만 풀 수 있게(DPAPI) 저장합니다.
+$BackupPasswordFile = Join-Path $env:LOCALAPPDATA 'Edge-Debloat\backup-password.xml'
+# 암호화 전후의 평문 CSV 를 잠시 두는 폴더. 비정상 종료로 남은 파일을 다음 실행이 지우도록 이름을 고정합니다.
+$PlainCsvDir = Join-Path ([IO.Path]::GetTempPath()) 'edge-debloat-passwords'
 
 # 백업하는 레지스트리 키. Policies 는 복원할 때 키를 통째로 교체하고, Settings 는 값을 덮어씁니다.
 $RegistryKeys = @(
@@ -1154,7 +1159,11 @@ function Export-PasswordCsv {
         Invoke-UiElement @(Find-UiElements $save 'AutomationId' '1' |
                 Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button })[0]
 
-        $saved = Wait-Until 20 { (Test-Path -LiteralPath $File) -and (Get-Item -LiteralPath $File).Length -gt 0 }
+        # Edge 가 쓰기를 마치고 파일을 닫아야 단독으로 열립니다.
+        $saved = Wait-Until 20 {
+            $stream = [IO.File]::Open($File, 'Open', 'Read', 'None')
+            try { $stream.Length -gt 0 } finally { $stream.Dispose() }
+        }
         if (-not $saved) { throw 'CSV 파일이 저장되지 않았습니다' }
         $true
     }
@@ -1166,6 +1175,121 @@ function Export-PasswordCsv {
             }
         }
         try { $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close() } catch { }
+    }
+}
+
+# =============================================================================
+#  암호 CSV 암호화
+# =============================================================================
+# 파일 형식: 'EDC1' | salt 16 | IV 16 | AES-256-CBC 암호문 | HMAC-SHA256 32(앞부분 전체)
+# 키: PBKDF2-SHA256(백업 암호 UTF-8, salt, 600000회) 64바이트 = AES 키 32 + HMAC 키 32
+
+function ConvertTo-PlainText {
+    param([securestring]$Secure)
+    (New-Object Net.NetworkCredential('', $Secure)).Password
+}
+
+function Get-CsvKeys {
+    param([securestring]$Password, [byte[]]$Salt)
+    $kdf = New-Object Security.Cryptography.Rfc2898DeriveBytes((ConvertTo-PlainText $Password), $Salt, 600000, [Security.Cryptography.HashAlgorithmName]::SHA256)
+    try { , $kdf.GetBytes(64) } finally { $kdf.Dispose() }
+}
+
+function Protect-Csv {
+    param([byte[]]$Data, [securestring]$Password)
+    $salt = New-Object byte[] 16
+    $rng  = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($salt) } finally { $rng.Dispose() }
+    $keys = Get-CsvKeys $Password $salt
+    $aes  = [Security.Cryptography.Aes]::Create()
+    $hmac = New-Object Security.Cryptography.HMACSHA256(, [byte[]]$keys[32..63])
+    try {
+        $aes.Key = [byte[]]$keys[0..31]
+        $cipher  = $aes.CreateEncryptor().TransformFinalBlock($Data, 0, $Data.Length)
+        $body    = [byte[]]([Text.Encoding]::ASCII.GetBytes('EDC1') + $salt + $aes.IV + $cipher)
+        , [byte[]]($body + $hmac.ComputeHash($body))
+    }
+    finally { $aes.Dispose(); $hmac.Dispose() }
+}
+
+# 백업 암호가 틀리거나 파일이 손상됐으면 아무것도 반환하지 않습니다.
+function Unprotect-Csv {
+    param([byte[]]$Data, [securestring]$Password)
+    if ($Data.Length -lt 84 -or [Text.Encoding]::ASCII.GetString($Data, 0, 4) -cne 'EDC1') { return }
+    $keys = Get-CsvKeys $Password ([byte[]]$Data[4..19])
+    $aes  = [Security.Cryptography.Aes]::Create()
+    $hmac = New-Object Security.Cryptography.HMACSHA256(, [byte[]]$keys[32..63])
+    try {
+        $end = $Data.Length - 32
+        if (-not [Linq.Enumerable]::SequenceEqual([byte[]]$hmac.ComputeHash($Data, 0, $end), [byte[]]$Data[$end..($Data.Length - 1)])) { return }
+        $aes.Key = [byte[]]$keys[0..31]
+        $aes.IV  = [byte[]]$Data[20..35]
+        , $aes.CreateDecryptor().TransformFinalBlock($Data, 36, $end - 36)
+    }
+    finally { $aes.Dispose(); $hmac.Dispose() }
+}
+
+# 저장된 백업 암호가 없거나 이 사용자가 풀 수 없으면 아무것도 반환하지 않습니다.
+function Get-SavedBackupPassword {
+    try { Import-Clixml -LiteralPath $BackupPasswordFile } catch { }
+}
+
+function Get-BackupPassword {
+    $saved = Get-SavedBackupPassword
+    if ($saved) { return $saved }
+    Write-Host '암호 CSV 를 암호화할 백업 암호를 정하세요(8자 이상). 다른 PC 나 Windows 재설치 후 복원할 때 필요하며, 잊으면 CSV 를 풀 수 없습니다.'
+    while ($true) {
+        $password = Read-Host '백업 암호' -AsSecureString
+        if ($password.Length -lt 8) { Write-Step 'WARN' '8자 이상 입력하세요'; continue }
+        $again = Read-Host '백업 암호 확인' -AsSecureString
+        if ((ConvertTo-PlainText $password) -ceq (ConvertTo-PlainText $again)) { break }
+        Write-Step 'WARN' '두 입력이 다릅니다. 다시 입력하세요'
+    }
+    New-Item -ItemType Directory -Path (Split-Path $BackupPasswordFile -Parent) -Force | Out-Null
+    $password | Export-Clixml -LiteralPath $BackupPasswordFile
+    Write-Step 'OK' '백업 암호를 이 PC 의 현재 사용자용으로 저장했습니다(다음 백업부터 묻지 않음)'
+    $password
+}
+
+function Remove-PlainCsvs {
+    if (Test-Path -LiteralPath $PlainCsvDir) { Remove-Item -LiteralPath $PlainCsvDir -Recurse -Force }
+}
+
+# Edge 는 평문으로만 내보내므로 백업 폴더가 아닌 임시 폴더에 받아 암호화하고 지웁니다.
+function Save-PasswordCsv {
+    param([string]$ProfileDir, [string]$Target, [securestring]$Password)
+    Remove-PlainCsvs
+    New-Item -ItemType Directory -Path $PlainCsvDir | Out-Null
+    try {
+        $plain = Join-Path $PlainCsvDir "$ProfileDir.csv"
+        if (-not (Export-PasswordCsv $ProfileDir $plain)) { return $false }
+        [IO.File]::WriteAllBytes("$Target.tmp", (Protect-Csv ([IO.File]::ReadAllBytes($plain)) $Password))
+        Move-Item -LiteralPath "$Target.tmp" -Destination $Target
+        $true
+    }
+    finally { Remove-PlainCsvs }
+}
+
+# 가져올 수 있는 평문 CSV 의 경로를 반환합니다. 암호화된 CSV 는 $PlainCsvDir 에 풉니다.
+function Expand-PasswordCsvs {
+    param([IO.FileInfo[]]$Csvs)
+    Remove-PlainCsvs
+    New-Item -ItemType Directory -Path $PlainCsvDir | Out-Null
+    $password = Get-SavedBackupPassword
+    foreach ($csv in $Csvs) {
+        if ($csv.Extension -ne '.enc') { $csv.FullName; continue }
+        $data  = [IO.File]::ReadAllBytes($csv.FullName)
+        $plain = if ($password) { Unprotect-Csv $data $password }
+        while (-not $plain) {
+            $password = Read-Host "$($csv.Name) 의 백업 암호(Enter = 건너뜀)" -AsSecureString
+            if ($password.Length -eq 0) { break }
+            $plain = Unprotect-Csv $data $password
+            if (-not $plain) { Write-Step 'WARN' '백업 암호가 틀리거나 파일이 손상됐습니다' }
+        }
+        if (-not $plain) { Write-Step 'SKIP' "$($csv.Name): 암호를 가져오지 않음"; continue }
+        $file = Join-Path $PlainCsvDir $csv.BaseName
+        [IO.File]::WriteAllBytes($file, $plain)
+        $file
     }
 }
 
@@ -1266,7 +1390,9 @@ function Get-EdgeBackups {
 
 function Get-PasswordCsvs {
     param([string]$Dir)
-    Get-ChildItem -LiteralPath (Join-Path $Dir 'passwords') -Filter '*.csv' -ErrorAction SilentlyContinue
+    # 암호화하지 않던 이전 버전의 백업에는 .csv 가 들어 있습니다.
+    Get-ChildItem -LiteralPath (Join-Path $Dir 'passwords') -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '\.csv(\.enc)?$' }
 }
 
 # 자동 백업만 최근 $Keep 개를 남기고 지웁니다. 인증을 못 한 날이 이어져도 암호 CSV 가 모두 사라지지 않도록,
@@ -1292,10 +1418,16 @@ function Invoke-Backup {
         Write-Section '암호 CSV'
         $csvDir = Join-Path $dir 'passwords'
         New-Item -ItemType Directory -Path $csvDir | Out-Null
+        # 자동 백업은 창이 숨겨져 있어 백업 암호를 물을 수 없습니다.
+        $password = if ($KeepSpecified) { Get-SavedBackupPassword } else { Get-BackupPassword }
+        if (-not $password) {
+            Write-Step 'WARN' '저장된 백업 암호가 없어 암호 CSV 를 건너뜁니다. Schedule 을 다시 실행하거나 -Keep 없이 Backup 을 실행해 정하세요'
+            $profiles = @()
+        }
         foreach ($profileDir in $profiles) {
             try {
-                if (Export-PasswordCsv $profileDir (Join-Path $csvDir "$profileDir.csv")) {
-                    Write-Step 'OK' "${profileDir}: 암호 CSV 저장(암호화되지 않은 파일이므로 보관에 주의)"
+                if (Save-PasswordCsv $profileDir (Join-Path $csvDir "$profileDir.csv.enc") $password) {
+                    Write-Step 'OK' "${profileDir}: 암호 CSV 를 암호화해 저장"
                 }
                 else { Write-Step 'SKIP' "${profileDir}: 저장된 암호 없음" }
             }
@@ -1480,8 +1612,17 @@ function Invoke-Restore {
         $csvs = @(Get-PasswordCsvs $dir)
         if ($csvs.Count -eq 0) { Write-Step 'WARN' '이 백업에는 암호 CSV 가 없어 암호를 복원할 수 없습니다' }
         else {
-            Write-Host 'Edge 의 edge://settings/autofill/passwords > 더 보기 > 암호 가져오기에서 아래 파일을 고르세요.'
-            foreach ($csv in $csvs) { Write-Host "  $($csv.BaseName): $($csv.FullName)" }
+            try {
+                $files = @(Expand-PasswordCsvs $csvs)
+                if ($files.Count -gt 0) {
+                    Write-Host 'Edge 의 edge://settings/autofill/passwords > 더 보기 > 암호 가져오기에서 아래 파일을 고르세요.'
+                    foreach ($file in $files) { Write-Host "  $([IO.Path]::GetFileNameWithoutExtension($file)): $file" }
+                    if (@($files | Where-Object { $_.StartsWith($PlainCsvDir) }).Count -gt 0) {
+                        [void](Read-Host '가져오기를 마친 뒤 Enter 를 누르세요. 암호화를 푼 임시 파일을 지웁니다')
+                    }
+                }
+            }
+            finally { Remove-PlainCsvs }
         }
     }
     Write-Host ''
@@ -1515,6 +1656,7 @@ function Invoke-Schedule {
     $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
 
     Write-Section '자동 백업'
+    if (-not $SkipPasswordCsv) { [void](Get-BackupPassword) }
     Register-ScheduledTask -TaskName $BackupTaskName -Action (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments) `
         -Trigger $trigger -Principal $principal -Settings $settings -Description "Edge-Debloat 자동 백업: $summary" -Force | Out-Null
     Write-Step 'OK' "등록: $summary"
@@ -1544,6 +1686,9 @@ function Show-BackupStatus {
         # 267011 = 아직 실행된 적 없음, 267009 = 실행 중
         if ($info.LastTaskResult -notin 0, 267009, 267011) {
             Write-Step 'WARN' "마지막 자동 백업 실패: $($info.LastRunTime), 결과 코드 $($info.LastTaskResult)"
+        }
+        if ($task.Actions[0].Arguments -notlike '*-SkipPasswordCsv*' -and -not (Get-SavedBackupPassword)) {
+            Write-Step 'WARN' '저장된 백업 암호가 없어 자동 백업에서 암호 CSV 가 빠집니다(Schedule 을 다시 실행해 정함)'
         }
     }
     else { Write-Step 'INFO' '자동 백업 없음(Schedule 로 등록)' }

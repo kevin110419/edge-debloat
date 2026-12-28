@@ -194,24 +194,27 @@ The predefined engines are listed below. Put their names in `-SearchEngines`, or
 
 ### Password CSV
 
-Edge's password files can only be decrypted by the same Windows user on the same Windows installation. For use on another PC or after reinstalling Windows, `Backup` also saves passwords as `passwords\<profile>.csv`.
+Edge's password files can only be decrypted by the same Windows user on the same Windows installation. For use on another PC or after reinstalling Windows, `Backup` also saves passwords as an encrypted CSV, `passwords\<profile>.csv.enc`.
 
 - **How it works**: the script opens an Edge window and runs "Export passwords" in the Edge password manager. When the Windows Security prompt appears, authenticate with your PIN or password; the rest is automatic. Do not use the keyboard or mouse during the export.
 - **Without authentication**: if you do not authenticate within 2 minutes, only the CSV is skipped and the rest of the backup is kept.
-- **Not encrypted**: anyone who can open the CSV can read the passwords. Protect the backup folder accordingly.
+- **Backup password**: the first `Backup` or `Schedule` asks for a backup password (8 characters or more), which encrypts the CSV (AES-256). It is stored in `%LOCALAPPDATA%\Edge-Debloat\backup-password.xml`, readable only by your Windows account, so later backups do not ask again.
+- **If you forget it**: the CSV cannot be decrypted without the backup password, and the stored copy does not work on another PC or after reinstalling Windows. Keep the backup password somewhere else as well.
+- **Changing it**: delete `backup-password.xml` and run `Backup` again. Existing backups still need the previous backup password.
+- **Temporary file**: Edge can only export an unencrypted CSV, so it is written to `%TEMP%\edge-debloat-passwords` and deleted right after encryption. If the script is interrupted and the folder remains, the next export or import deletes it.
 
 ### Restore
 
 `Restore` needs Edge to be closed when it restores favorites, passwords or settings. It saves the current state as a `-pre-restore` backup first. A `-pre-restore` backup is used for restoring only when you name it with `-BackupPath`.
 
 - **Same PC and Windows user**: all items are restored, including passwords.
-- **Another PC or after reinstalling Windows**: the password files are not restored. `Restore` prints the CSV path, which you import from `edge://settings/autofill/passwords` > More > Import passwords. Edge may also reset some settings and extensions, because `Secure Preferences` is protected by values tied to the PC.
+- **Another PC or after reinstalling Windows**: the password files are not restored. `Restore` asks for the backup password, decrypts the CSV to a temporary file and prints its path. Import it from `edge://settings/autofill/passwords` > More > Import passwords, then press Enter in the script to delete the temporary file. Edge may also reset some settings and extensions, because `Secure Preferences` is protected by values tied to the PC.
 - **Policies**: the policy keys are replaced as a whole, so policies added after the backup are removed.
 
 ### Automatic backup
 
 - **Task**: `Schedule` registers the `Edge-Debloat Backup` task. Running it again replaces the schedule. If the PC was off at the scheduled time, the backup runs after it is turned on.
-- **Password CSV**: the Windows Security prompt appears at every run. Add `-SkipPasswordCsv` to leave the CSV out.
+- **Password CSV**: the Windows Security prompt appears at every run. Without a stored backup password, the CSV is left out. Add `-SkipPasswordCsv` to leave the CSV out.
 - **Retention**: only automatic backups (folders ending in `-auto`) are deleted, oldest first. The most recent automatic backup containing a password CSV is always kept.
 - **Moving the script**: the script path and backup folder are recorded in the task, so run `Schedule` again after moving either one.
 - **Checking**: `Status` shows the schedule, any failure of the last run, and the list of backups.
@@ -427,24 +430,27 @@ AI 관련 flag 9개를 끕니다. Edge가 실행 중이면 이 단계는 건너�
 
 ### 암호 CSV
 
-Edge의 암호 파일은 같은 Windows 설치의 같은 사용자만 풀 수 있습니다. 다른 PC나 Windows 재설치 이후에도 쓸 수 있도록 `Backup`은 암호를 `passwords\<프로필>.csv`로도 저장합니다.
+Edge의 암호 파일은 같은 Windows 설치의 같은 사용자만 풀 수 있습니다. 다른 PC나 Windows 재설치 이후에도 쓸 수 있도록 `Backup`은 암호를 암호화된 CSV인 `passwords\<프로필>.csv.enc`로도 저장합니다.
 
 - **동작 방식**: Edge 창을 열어 암호 관리자의 "암호 내보내기"를 실행합니다. Windows 보안 창이 뜨면 PIN이나 암호로 인증하세요. 나머지는 자동으로 진행됩니다. 내보내는 동안에는 키보드와 마우스를 쓰지 마세요.
 - **인증하지 않은 경우**: 2분 안에 인증하지 않으면 CSV만 빠지고 나머지 백업은 그대로 저장됩니다.
-- **암호화되지 않음**: CSV를 열 수 있는 사람은 누구나 암호를 볼 수 있으므로 백업 폴더 관리에 주의하세요.
+- **백업 암호**: `Backup`이나 `Schedule`을 처음 실행하면 CSV를 암호화(AES-256)할 백업 암호(8자 이상)를 묻습니다. 백업 암호는 현재 Windows 계정만 풀 수 있게 `%LOCALAPPDATA%\Edge-Debloat\backup-password.xml`에 저장하므로 다음 백업부터는 묻지 않습니다.
+- **백업 암호를 잊은 경우**: 백업 암호 없이는 CSV를 풀 수 없고, 저장된 백업 암호는 다른 PC나 Windows 재설치 이후에는 쓸 수 없습니다. 백업 암호를 다른 곳에도 보관하세요.
+- **백업 암호 변경**: `backup-password.xml`을 지우고 `Backup`을 다시 실행하세요. 이미 만든 백업에는 이전 백업 암호가 필요합니다.
+- **임시 파일**: Edge는 암호화되지 않은 CSV로만 내보낼 수 있으므로, `%TEMP%\edge-debloat-passwords`에 받아 암호화한 뒤 바로 지웁니다. 스크립트가 중단돼 폴더가 남으면 다음 내보내기나 가져오기 때 지웁니다.
 
 ### 복원
 
 북마크, 암호, 설정을 복원할 때는 Edge가 닫혀 있어야 합니다. `Restore`는 먼저 현재 상태를 이름이 `-pre-restore`로 끝나는 백업으로 저장합니다. `-pre-restore` 백업은 `-BackupPath`로 지정했을 때만 복원에 씁니다.
 
 - **같은 PC, 같은 Windows 사용자**: 암호를 포함한 모든 항목을 복원합니다.
-- **다른 PC 또는 Windows 재설치 이후**: 암호 파일은 복원하지 않습니다. `Restore`가 알려 주는 CSV를 `edge://settings/autofill/passwords` > 더 보기 > 암호 가져오기에서 고르세요. `Secure Preferences`는 PC에 묶인 값으로 보호되므로 Edge가 일부 설정과 확장을 초기화할 수 있습니다.
+- **다른 PC 또는 Windows 재설치 이후**: 암호 파일은 복원하지 않습니다. `Restore`가 백업 암호를 묻고 CSV를 임시 파일로 풀어 경로를 알려 줍니다. `edge://settings/autofill/passwords` > 더 보기 > 암호 가져오기에서 그 파일을 고른 뒤, 스크립트에서 Enter를 누르면 임시 파일을 지웁니다. `Secure Preferences`는 PC에 묶인 값으로 보호되므로 Edge가 일부 설정과 확장을 초기화할 수 있습니다.
 - **정책**: 정책 키를 통째로 교체하므로 백업 이후에 추가한 정책은 사라집니다.
 
 ### 자동 백업
 
 - **예약 작업**: `Schedule`은 `Edge-Debloat Backup` 작업을 등록합니다. 다시 실행하면 일정을 새 값으로 바꿉니다. 그 시각에 PC가 꺼져 있었다면 켜진 뒤에 실행됩니다.
-- **암호 CSV**: 실행할 때마다 Windows 보안 창이 뜹니다. CSV를 빼려면 `-SkipPasswordCsv`를 붙이세요.
+- **암호 CSV**: 실행할 때마다 Windows 보안 창이 뜹니다. 저장된 백업 암호가 없으면 CSV는 빠집니다. CSV를 빼려면 `-SkipPasswordCsv`를 붙이세요.
 - **보존 개수**: 이름이 `-auto`로 끝나는 자동 백업만 오래된 것부터 지웁니다. 암호 CSV가 들어 있는 가장 최근 자동 백업은 항상 남깁니다.
 - **스크립트를 옮긴 경우**: 스크립트 경로와 백업 폴더가 예약 작업에 기록되므로, 둘 중 하나를 옮기면 `Schedule`을 다시 실행하세요.
 - **확인**: `Status`가 일정, 마지막 실행의 실패 여부, 백업 목록을 보여 줍니다.
