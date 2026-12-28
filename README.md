@@ -23,7 +23,7 @@ Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
 This option only allows scripts created locally. If you downloaded the script from the internet, unblock it once.
 
 ```powershell
-Unblock-File .\Edge-Debloat.ps1
+Unblock-File .\Edge-Debloat.ps1, .\Edge-Debloat-GUI.ps1
 ```
 
 ### Administrator rights
@@ -98,6 +98,25 @@ Unblock-File .\Edge-Debloat.ps1
 # Back up every Monday at 09:00, keeping 8
 .\Edge-Debloat.ps1 Schedule -Interval Weekly -DayOfWeek Monday -At 09:00 -Keep 8
 ```
+
+### GUI
+
+`Edge-Debloat-GUI.ps1` runs the same actions from a window. Keep it in the same folder as `Edge-Debloat.ps1`, which does the actual work.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Edge-Debloat-GUI.ps1
+```
+
+| Tab | Actions |
+|---|---|
+| Debloat | `Status`, `Apply`, `Revert`. Choose the scope and policy categories with check boxes. |
+| Search engines | `Search`, `SearchReset` |
+| Backup and restore | `Backup`, `Restore`, `Schedule`, `Unschedule` |
+
+- **Administrator rights**: the window opens without administrator rights, and actions that need them are disabled. Click "Restart as administrator" to use them.
+- **On start**: it runs `Status` and shows the result.
+- **Language**: the window follows the Windows display language (Korean, otherwise English). Output from `Edge-Debloat.ps1` is in Korean.
+- **Closing**: the window cannot be closed while an action is running.
 
 ## What it applies
 
@@ -259,7 +278,7 @@ Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
 이 옵션은 로컬에서 만든 스크립트만 허용합니다. 스크립트를 인터넷에서 내려받았다면 차단 표시를 한 번 풀어야 합니다.
 
 ```powershell
-Unblock-File .\Edge-Debloat.ps1
+Unblock-File .\Edge-Debloat.ps1, .\Edge-Debloat-GUI.ps1
 ```
 
 ### 관리자 권한
@@ -334,6 +353,25 @@ Unblock-File .\Edge-Debloat.ps1
 # 매주 월요일 09:00 자동 백업, 8개 보존
 .\Edge-Debloat.ps1 Schedule -Interval Weekly -DayOfWeek Monday -At 09:00 -Keep 8
 ```
+
+### GUI
+
+`Edge-Debloat-GUI.ps1`은 같은 동작을 창에서 실행합니다. 실제 작업은 `Edge-Debloat.ps1`이 하므로 두 파일을 같은 폴더에 두어야 합니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Edge-Debloat-GUI.ps1
+```
+
+| 탭 | 동작 |
+|---|---|
+| 디블로트 | `Status`, `Apply`, `Revert`. 범위와 정책 분류를 체크박스로 고릅니다. |
+| 검색 엔진 | `Search`, `SearchReset` |
+| 백업과 복원 | `Backup`, `Restore`, `Schedule`, `Unschedule` |
+
+- **관리자 권한**: 창은 관리자 권한 없이 열리고, 관리자 권한이 필요한 동작은 비활성화됩니다. "관리자 권한으로 다시 시작"을 누르면 쓸 수 있습니다.
+- **시작할 때**: `Status`를 실행해 결과를 보여 줍니다.
+- **표시 언어**: Windows 표시 언어가 한국어면 한국어, 그 밖에는 영어로 표시합니다. `Edge-Debloat.ps1`의 출력은 한국어입니다.
+- **창 닫기**: 동작이 실행되는 동안에는 창을 닫을 수 없습니다.
 
 ## 적용 내용
 
